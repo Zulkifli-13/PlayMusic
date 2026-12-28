@@ -100,10 +100,10 @@ function PlayMusicApp() {
     }
   }, [status?.didJustFinish]);
 
-  // 1. SCAN OTOMATIS (Aktif penuh di APK, aman di Expo Go)
+  // 1. SCAN OTOMATIS (Khusus Musik/Audio saja; Video dipilih manual lewat tombol +)
   const scanDeviceMedia = async () => {
     try {
-      setScanStatus('Memindai memori HP...');
+      setScanStatus('Memindai musik di memori HP...');
       const { status: permStatus } = await MediaLibrary.requestPermissionsAsync();
 
       if (permStatus !== 'granted') {
@@ -112,7 +112,7 @@ function PlayMusicApp() {
       }
 
       const media = await MediaLibrary.getAssetsAsync({
-        mediaType: [MediaLibrary.MediaType.audio, MediaLibrary.MediaType.video],
+        mediaType: [MediaLibrary.MediaType.audio],
         first: 200,
       });
 
@@ -121,13 +121,13 @@ function PlayMusicApp() {
         .map((asset) => ({
           uri: asset.uri,
           name: asset.filename,
-          mimeType: asset.mediaType === 'video' ? 'video/mp4' : 'audio/mpeg',
+          mimeType: 'audio/mpeg',
           duration: asset.duration || 0,
           source: 'auto',
         }));
 
       if (validAssets.length === 0) {
-        setScanStatus('Belum ada lagu ≥30 detik ditemukan otomatis.');
+        setScanStatus('Belum ada musik ≥30 detik ditemukan otomatis.');
       } else {
         setScanStatus('');
         setMediaFiles((prev) => {
@@ -141,7 +141,7 @@ function PlayMusicApp() {
     }
   };
 
-  // 2. PILIH MANUAL (DocumentPicker)
+  // 2. PILIH MANUAL (Audio & Video via DocumentPicker)
   const pickMedia = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
@@ -434,7 +434,7 @@ function PlayMusicApp() {
               <Ionicons name="disc-outline" size={46} color="#1DB954" />
               <Text style={styles.emptyTitle}>Koleksi masih kosong</Text>
               <Text style={styles.emptySub}>
-                Tekan tombol refresh untuk scan otomatis atau pilih file manual dari HP.
+                Tekan tombol refresh untuk scan musik otomatis atau pilih file manual (termasuk video) dari HP.
               </Text>
               <TouchableOpacity style={styles.spotifyBtn} onPress={pickMedia}>
                 <Text style={styles.spotifyBtnText}>Pilih Lagu / Video</Text>
