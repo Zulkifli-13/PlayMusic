@@ -20,7 +20,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from 'expo-audio';
 import { Ionicons } from '@expo/vector-icons';
 
-const STORAGE_KEY = '@playmusic_state_v2';
+const STORAGE_KEY = '@playmusic_state_v1';
 const MIN_DURATION_SECONDS = 10;
 const PROGRESS_SEGMENTS = 40;
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
@@ -55,6 +55,7 @@ function PlayMusicApp() {
   const [mediaFiles, setMediaFiles] = useState([]);
   const [manualFiles, setManualFiles] = useState([]);
   const [currentTrackUri, setCurrentTrackUri] = useState(null);
+  const [activePlaybackUris, setActivePlaybackUris] = useState([]); // Konteks urutan playlist/sort aktif
   const [activeTab, setActiveTab] = useState('Home'); // 'Home' | 'Search' | 'Library'
   const [libraryFilter, setLibraryFilter] = useState('All'); // 'All' | 'Liked' | 'Video' | playlistId
   const [sortBy, setSortBy] = useState('default'); // 'default' | 'az' | 'za' | 'duration'
@@ -91,6 +92,18 @@ function PlayMusicApp() {
   const [updateMsg, setUpdateMsg] = useState('');
 
   const shouldAutoPlayRef = useRef(false);
+
+  // Ref agar listener didJustFinish selalu membaca state terbaru (bebas stale closure)
+  const latestStateRef = useRef({});
+  latestStateRef.current = {
+    mediaFiles,
+    activePlaybackUris,
+    currentTrackUri,
+    playQueue,
+    isShuffle,
+    isRepeat,
+    sleepAfterTrack,
+  };
 
   const getDisplayName = (item) => {
     if (!item) return '';
@@ -216,7 +229,7 @@ function PlayMusicApp() {
     }
   }, [currentTrackUri]);
 
-  // Terapkan perubahan kecepatan putar secara langsung
+  // Terapkan ulang kecepatan putar saat lagu aktif / status playing berubah (fix reset 1x di Android)
   useEffect(() => {
     if (player && typeof player.setPlaybackRate === 'function') {
       try {
@@ -225,23 +238,27 @@ function PlayMusicApp() {
         // Abaikan
       }
     }
-  }, [playbackSpeed, player]);
+  }, [playbackSpeed, player, status?.playing]);
 
-  // 4. Lagu selesai -> Sleep Timer "Setelah lagu ini" / Repeat / Play Queue / Next
+  // 4. Lagu selesai -> baca state terbaru dari ref
   useEffect(() => {
-    if (status?.didJustFinish && mediaFiles.length > 0) {
-      if (sleepAfterTrack) {
-        setSleepAfterTrack(false);
-        player.pause();
-        return;
-      }
-      if (isRepeat) {
+    if (!status?.didJustFinish) return;
+    const latest = latestStateRef.current;
+    if (latest.mediaFiles.length === 0) return;
+
+    if (latest.sleepAfterTrack) {
+      setSleepAfterTrack(false);
+      if (player) player.pause();
+      return;
+    }
+    if (latest.isRepeat) {
+      if (player) {
         player.seekTo(0);
         player.play();
-      } else {
-        playNext();
       }
+      return;
     }
+    playNext();
   }, [status?.didJustFinish]);
 
   // 5. Interval hitung mundur Sleep Timer
@@ -367,9 +384,12 @@ function PlayMusicApp() {
     setRecentlyPlayed((prev) => [uri, ...prev.filter((u) => u !== uri)].slice(0, 10));
   };
 
-  const playTrackByUri = (uri) => {
+  const playTrackByUri = (uri, contextList = null) => {
     shouldAutoPlayRef.current = true;
     recordRecentlyPlayed(uri);
+    if (Array.isArray(contextList) && contextList.length > 0) {
+      setActivePlaybackUris(contextList.map((m) => m.uri));
+    }
     if (uri === currentTrackUri && player) {
       player.play();
     } else {
@@ -380,7 +400,7 @@ function PlayMusicApp() {
   const playRandomInstant = () => {
     if (mediaFiles.length === 0) return;
     const randomTrack = mediaFiles[Math.floor(Math.random() * mediaFiles.length)];
-    playTrackByUri(randomTrack.uri);
+    playTrackByUri(randomTrack.uri, mediaFiles);
   };
 
   const playAllTracks = (list = mediaFiles) => {
@@ -388,7 +408,7 @@ function PlayMusicApp() {
     const target = isShuffle
       ? list[Math.floor(Math.random() * list.length)]
       : list[0];
-    playTrackByUri(target.uri);
+    playTrackByUri(target.uri, list);
   };
 
   // Play Queue Actions
@@ -417,6 +437,7 @@ function PlayMusicApp() {
         onPress: () => {
           setManualFiles((prev) => prev.filter((m) => m.uri !== uri));
           setMediaFiles((prev) => prev.filter((m) => m.uri !== uri));
+          setActivePlaybackUris((prev) => prev.filter((u) => u !== uri));
           setRecentlyPlayed((prev) => prev.filter((u) => u !== uri));
           setPlayQueue((prev) => prev.filter((u) => u !== uri));
           setPlaylists((prev) =>
@@ -478,44 +499,54 @@ function PlayMusicApp() {
     setPlaybackSpeed(next);
   };
 
+  const getPlaybackUriList = (latest) => {
+    const validMediaSet = new Set(latest.mediaFiles.map((m) => m.uri));
+    const filteredContext = latest.activePlaybackUris.filter((u) => validMediaSet.has(u));
+    if (filteredContext.length > 0) return filteredContext;
+    return latest.mediaFiles.map((m) => m.uri);
+  };
+
   const playNext = () => {
-    if (mediaFiles.length === 0) return;
+    const latest = latestStateRef.current;
+    const uriList = getPlaybackUriList(latest);
+    if (uriList.length === 0) return;
     shouldAutoPlayRef.current = true;
 
-    // Prioritaskan antrean putar (Play Queue) jika ada
-    if (playQueue.length > 0) {
-      const [nextUri, ...rest] = playQueue;
+    if (latest.playQueue.length > 0) {
+      const [nextUri, ...rest] = latest.playQueue;
       setPlayQueue(rest);
       recordRecentlyPlayed(nextUri);
       setCurrentTrackUri(nextUri);
       return;
     }
 
-    const currentIdx = mediaFiles.findIndex((m) => m.uri === currentTrackUri);
+    const currentIdx = uriList.indexOf(latest.currentTrackUri);
     let nextUri;
-    if (isShuffle && mediaFiles.length > 1) {
+    if (latest.isShuffle && uriList.length > 1) {
       let nextIdx = currentIdx;
       while (nextIdx === currentIdx) {
-        nextIdx = Math.floor(Math.random() * mediaFiles.length);
+        nextIdx = Math.floor(Math.random() * uriList.length);
       }
-      nextUri = mediaFiles[nextIdx].uri;
+      nextUri = uriList[nextIdx];
     } else {
-      const nextIdx = (currentIdx + 1) % mediaFiles.length;
-      nextUri = mediaFiles[nextIdx].uri;
+      const nextIdx = (currentIdx + 1) % uriList.length;
+      nextUri = uriList[nextIdx];
     }
     recordRecentlyPlayed(nextUri);
     setCurrentTrackUri(nextUri);
   };
 
   const playPrevious = () => {
-    if (mediaFiles.length === 0) return;
+    const latest = latestStateRef.current;
+    const uriList = getPlaybackUriList(latest);
+    if (uriList.length === 0) return;
     if (status?.currentTime && status.currentTime > 3) {
       player.seekTo(0);
     } else {
       shouldAutoPlayRef.current = true;
-      const currentIdx = mediaFiles.findIndex((m) => m.uri === currentTrackUri);
-      const prevIdx = (currentIdx - 1 + mediaFiles.length) % mediaFiles.length;
-      const prevUri = mediaFiles[prevIdx].uri;
+      const currentIdx = uriList.indexOf(latest.currentTrackUri);
+      const prevIdx = (currentIdx - 1 + uriList.length) % uriList.length;
+      const prevUri = uriList[prevIdx];
       recordRecentlyPlayed(prevUri);
       setCurrentTrackUri(prevUri);
     }
@@ -648,7 +679,7 @@ function PlayMusicApp() {
 
   const isPlaying = Boolean(status?.playing);
 
-  const renderSongRow = (item) => {
+  const renderSongRow = (item, contextList = mediaFiles) => {
     const isActive = currentTrack?.uri === item.uri;
     const isVideo = item.mimeType?.startsWith('video');
     const isLiked = Boolean(favorites[item.uri]);
@@ -658,7 +689,7 @@ function PlayMusicApp() {
         key={item.uri}
         style={styles.songRow}
         activeOpacity={0.7}
-        onPress={() => playTrackByUri(item.uri)}
+        onPress={() => playTrackByUri(item.uri, contextList)}
       >
         <View style={[styles.songThumb, isVideo && styles.songThumbVideo]}>
           <Ionicons
@@ -819,7 +850,7 @@ function PlayMusicApp() {
               <TouchableOpacity
                 key={'q-' + item.uri}
                 style={styles.quickCard}
-                onPress={() => playTrackByUri(item.uri)}
+                onPress={() => playTrackByUri(item.uri, mediaFiles)}
               >
                 <View style={styles.quickThumb}>
                   <Ionicons
@@ -856,7 +887,7 @@ function PlayMusicApp() {
                     <TouchableOpacity
                       key={'rec-' + item.uri}
                       style={styles.recentCard}
-                      onPress={() => playTrackByUri(item.uri)}
+                      onPress={() => playTrackByUri(item.uri, recentlyPlayedItems)}
                     >
                       <View
                         style={[
@@ -919,7 +950,7 @@ function PlayMusicApp() {
               </TouchableOpacity>
             </View>
           ) : (
-            <View>{mediaFiles.map((item) => renderSongRow(item))}</View>
+            <View>{mediaFiles.map((item) => renderSongRow(item, mediaFiles))}</View>
           )}
         </ScrollView>
       )}
@@ -947,7 +978,7 @@ function PlayMusicApp() {
           <FlatList
             data={filteredSearch}
             keyExtractor={(item) => item.uri}
-            renderItem={({ item }) => renderSongRow(item)}
+            renderItem={({ item }) => renderSongRow(item, filteredSearch)}
             contentContainerStyle={{ paddingBottom: 155 }}
             ListEmptyComponent={
               <Text style={styles.emptySearchText}>
@@ -1043,7 +1074,7 @@ function PlayMusicApp() {
           <FlatList
             data={filteredLibrary}
             keyExtractor={(item) => item.uri}
-            renderItem={({ item }) => renderSongRow(item)}
+            renderItem={({ item }) => renderSongRow(item, filteredLibrary)}
             contentContainerStyle={{ paddingBottom: 155 }}
             ListEmptyComponent={
               <Text style={styles.emptySearchText}>
