@@ -13,10 +13,11 @@ import {
 } from 'react-native';
 import { SafeAreaView, SafeAreaProvider } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
-import * as MediaLibrary from 'expo-media-library';
+import * as MediaLibrary from 'expo-media-library/legacy';
 import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from 'expo-audio';
 import { Ionicons } from '@expo/vector-icons';
 
+const APP_VERSION_TAG = 'v1.2'; // Tanda sementara untuk cek EAS Update (nanti kita hapus)
 const MIN_DURATION_SECONDS = 10; // Turunkan sementara ke 10 detik agar lebih banyak audio terbaca
 const PROGRESS_SEGMENTS = 40;
 
@@ -337,7 +338,12 @@ function PlayMusicApp() {
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.homeHeader}>
-            <Text style={styles.greeting}>{getGreeting()}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={styles.greeting}>{getGreeting()}</Text>
+              <View style={styles.versionBadge}>
+                <Text style={styles.versionBadgeText}>{APP_VERSION_TAG}</Text>
+              </View>
+            </View>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TouchableOpacity style={styles.addHeaderBtn} onPress={scanDeviceMedia}>
                 <Ionicons name="refresh" size={19} color="#FFFFFF" />
@@ -813,6 +819,17 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   greeting: { color: '#FFFFFF', fontSize: 24, fontWeight: '800' },
+  versionBadge: {
+    backgroundColor: '#1DB954',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  versionBadgeText: {
+    color: '#000000',
+    fontSize: 11,
+    fontWeight: '800',
+  },
   pageTitle: { color: '#FFFFFF', fontSize: 24, fontWeight: '800', marginBottom: 14 },
   libraryHeader: {
     flexDirection: 'row',
