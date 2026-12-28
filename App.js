@@ -17,7 +17,7 @@ import * as MediaLibrary from 'expo-media-library';
 import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from 'expo-audio';
 import { Ionicons } from '@expo/vector-icons';
 
-const MIN_DURATION_SECONDS = 30; // Filter agar ringtone / voice note pendek tidak ikut masuk
+const MIN_DURATION_SECONDS = 10; // Turunkan sementara ke 10 detik agar lebih banyak audio terbaca
 const PROGRESS_SEGMENTS = 40;
 
 function formatTime(seconds) {
@@ -103,33 +103,39 @@ function PlayMusicApp() {
   // 1. SCAN OTOMATIS (Khusus Musik/Audio saja; Video dipilih manual lewat tombol +)
   const scanDeviceMedia = async () => {
     try {
-      setScanStatus('Memindai musik di memori HP...');
-      const { status: permStatus } = await MediaLibrary.requestPermissionsAsync();
+      setScanStatus('Meminta izin akses audio...');
+      const perm = await MediaLibrary.requestPermissionsAsync();
 
-      if (permStatus !== 'granted') {
-        setScanStatus('Izin memori belum diberikan. Gunakan tombol + untuk pilih manual.');
+      if (perm.status !== 'granted') {
+        setScanStatus(
+          `Izin ditolak (${perm.status}). Buka Pengaturan HP -> Aplikasi -> PlayMusic -> Izin -> Musik dan audio -> Izinkan.`
+        );
         return;
       }
 
+      setScanStatus('Memindai musik di memori HP...');
       const media = await MediaLibrary.getAssetsAsync({
-        mediaType: [MediaLibrary.MediaType.audio],
-        first: 200,
+        mediaType: ['audio'],
+        first: 500,
       });
 
-      const validAssets = media.assets
+      const totalFound = media.assets?.length || 0;
+      const validAssets = (media.assets || [])
         .filter((asset) => !asset.duration || asset.duration >= MIN_DURATION_SECONDS)
         .map((asset) => ({
           uri: asset.uri,
-          name: asset.filename,
+          name: asset.filename || 'Audio tanpa nama',
           mimeType: 'audio/mpeg',
           duration: asset.duration || 0,
           source: 'auto',
         }));
 
       if (validAssets.length === 0) {
-        setScanStatus('Belum ada musik ≥30 detik ditemukan otomatis.');
+        setScanStatus(
+          `Total terdeteksi Android: ${totalFound} file audio. Yang ≥${MIN_DURATION_SECONDS} detik: 0. Coba tekan + untuk pilih manual.`
+        );
       } else {
-        setScanStatus('');
+        setScanStatus(`Ditemukan ${validAssets.length} musik dari memori HP.`);
         setMediaFiles((prev) => {
           const existingUris = new Set(prev.map((item) => item.uri));
           const newItems = validAssets.filter((item) => !existingUris.has(item.uri));
@@ -137,7 +143,7 @@ function PlayMusicApp() {
         });
       }
     } catch (error) {
-      setScanStatus('Mode preview Expo Go: scan otomatis aktif di APK. Pakai tombol + dulu.');
+      setScanStatus(`Error scan: ${error?.message || String(error)}`);
     }
   };
 
@@ -343,10 +349,10 @@ function PlayMusicApp() {
           </View>
 
           {scanStatus !== '' && (
-            <View style={styles.statusBanner}>
+            <TouchableOpacity style={styles.statusBanner} onPress={scanDeviceMedia}>
               <Ionicons name="information-circle-outline" size={18} color="#1DB954" />
               <Text style={styles.statusBannerText}>{scanStatus}</Text>
-            </View>
+            </TouchableOpacity>
           )}
 
           {/* Filter Pills */}
