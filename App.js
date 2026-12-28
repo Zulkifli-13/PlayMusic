@@ -11,6 +11,7 @@ import {
   TextInput,
   Modal,
   ActivityIndicator,
+  Linking,
 } from 'react-native';
 import { SafeAreaView, SafeAreaProvider } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
@@ -55,7 +56,7 @@ function PlayMusicApp() {
   const [mediaFiles, setMediaFiles] = useState([]);
   const [manualFiles, setManualFiles] = useState([]);
   const [currentTrackUri, setCurrentTrackUri] = useState(null);
-  const [activePlaybackUris, setActivePlaybackUris] = useState([]); // Konteks urutan playlist/sort aktif
+  const [activePlaybackUris, setActivePlaybackUris] = useState([]);
   const [activeTab, setActiveTab] = useState('Home'); // 'Home' | 'Search' | 'Library'
   const [libraryFilter, setLibraryFilter] = useState('All'); // 'All' | 'Liked' | 'Video' | playlistId
   const [sortBy, setSortBy] = useState('default'); // 'default' | 'az' | 'za' | 'duration'
@@ -67,7 +68,6 @@ function PlayMusicApp() {
   const [favorites, setFavorites] = useState({});
   const [playlists, setPlaylists] = useState([]); // [{ id, name, uris: [] }]
   const [aliases, setAliases] = useState({}); // { [uri]: 'Judul Baru' }
-  const [recentlyPlayed, setRecentlyPlayed] = useState([]); // [uri, ...]
   const [playQueue, setPlayQueue] = useState([]); // [uri, ...]
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [accentColor, setAccentColor] = useState('#1DB954');
@@ -132,7 +132,6 @@ function PlayMusicApp() {
           const parsed = JSON.parse(raw);
           if (parsed.favorites) setFavorites(parsed.favorites);
           if (parsed.aliases) setAliases(parsed.aliases);
-          if (Array.isArray(parsed.recentlyPlayed)) setRecentlyPlayed(parsed.recentlyPlayed);
           if (parsed.accentColor) setAccentColor(parsed.accentColor);
           if (typeof parsed.playbackSpeed === 'number') setPlaybackSpeed(parsed.playbackSpeed);
           if (Array.isArray(parsed.manualFiles)) {
@@ -167,7 +166,6 @@ function PlayMusicApp() {
         const payload = {
           favorites,
           aliases,
-          recentlyPlayed,
           accentColor,
           playbackSpeed,
           manualFiles,
@@ -187,7 +185,6 @@ function PlayMusicApp() {
     isLoaded,
     favorites,
     aliases,
-    recentlyPlayed,
     accentColor,
     playbackSpeed,
     manualFiles,
@@ -229,7 +226,7 @@ function PlayMusicApp() {
     }
   }, [currentTrackUri]);
 
-  // Terapkan ulang kecepatan putar saat lagu aktif / status playing berubah (fix reset 1x di Android)
+  // Terapkan ulang kecepatan putar saat lagu aktif / status playing berubah
   useEffect(() => {
     if (player && typeof player.setPlaybackRate === 'function') {
       try {
@@ -280,7 +277,7 @@ function PlayMusicApp() {
     return () => clearInterval(timer);
   }, [sleepEndTime, player]);
 
-  // 6. Scan otomatis (Khusus Musik/Audio; Video manual lewat tombol +)
+  // 6. Scan otomatis (Khusus Musik/Audio; Video manual lewat tombol + di Library)
   const scanDeviceMedia = async () => {
     try {
       setScanStatus('Memindai musik di memori HP...');
@@ -310,7 +307,7 @@ function PlayMusicApp() {
 
       setScanStatus(
         validAssets.length === 0
-          ? 'Belum ada musik lokal ditemukan. Tekan + untuk pilih file manual.'
+          ? 'Belum ada musik lokal ditemukan. Tekan + di Your Library untuk pilih file manual.'
           : ''
       );
 
@@ -359,7 +356,22 @@ function PlayMusicApp() {
     }
   };
 
-  // 8. Cek EAS Update Manual
+  // 8. Buka web converter YouTube ke MP3 (cnvmp3.top)
+  const openConverterWeb = async () => {
+    const url = 'https://cnvmp3.top/';
+    try {
+      const supported = await Linking.canOpenURL(url);
+      if (supported) {
+        await Linking.openURL(url);
+      } else {
+        Alert.alert('Info', 'Tidak bisa membuka browser. Buka manual: ' + url);
+      }
+    } catch (e) {
+      Alert.alert('Error', 'Gagal membuka tautan: ' + e.message);
+    }
+  };
+
+  // 9. Cek EAS Update Manual
   const checkForUpdates = async () => {
     setIsCheckingUpdate(true);
     setUpdateMsg('Memeriksa pembaruan...');
@@ -380,13 +392,8 @@ function PlayMusicApp() {
     }
   };
 
-  const recordRecentlyPlayed = (uri) => {
-    setRecentlyPlayed((prev) => [uri, ...prev.filter((u) => u !== uri)].slice(0, 10));
-  };
-
   const playTrackByUri = (uri, contextList = null) => {
     shouldAutoPlayRef.current = true;
-    recordRecentlyPlayed(uri);
     if (Array.isArray(contextList) && contextList.length > 0) {
       setActivePlaybackUris(contextList.map((m) => m.uri));
     }
@@ -438,7 +445,6 @@ function PlayMusicApp() {
           setManualFiles((prev) => prev.filter((m) => m.uri !== uri));
           setMediaFiles((prev) => prev.filter((m) => m.uri !== uri));
           setActivePlaybackUris((prev) => prev.filter((u) => u !== uri));
-          setRecentlyPlayed((prev) => prev.filter((u) => u !== uri));
           setPlayQueue((prev) => prev.filter((u) => u !== uri));
           setPlaylists((prev) =>
             prev.map((pl) => ({ ...pl, uris: pl.uris.filter((u) => u !== uri) }))
@@ -515,7 +521,6 @@ function PlayMusicApp() {
     if (latest.playQueue.length > 0) {
       const [nextUri, ...rest] = latest.playQueue;
       setPlayQueue(rest);
-      recordRecentlyPlayed(nextUri);
       setCurrentTrackUri(nextUri);
       return;
     }
@@ -532,7 +537,6 @@ function PlayMusicApp() {
       const nextIdx = (currentIdx + 1) % uriList.length;
       nextUri = uriList[nextIdx];
     }
-    recordRecentlyPlayed(nextUri);
     setCurrentTrackUri(nextUri);
   };
 
@@ -547,7 +551,6 @@ function PlayMusicApp() {
       const currentIdx = uriList.indexOf(latest.currentTrackUri);
       const prevIdx = (currentIdx - 1 + uriList.length) % uriList.length;
       const prevUri = uriList[prevIdx];
-      recordRecentlyPlayed(prevUri);
       setCurrentTrackUri(prevUri);
     }
   };
@@ -627,14 +630,6 @@ function PlayMusicApp() {
     }
     return copy;
   };
-
-  const recentlyPlayedItems = useMemo(
-    () =>
-      recentlyPlayed
-        .map((uri) => mediaFiles.find((m) => m.uri === uri))
-        .filter(Boolean),
-    [recentlyPlayed, mediaFiles]
-  );
 
   const queueItems = useMemo(
     () =>
@@ -750,8 +745,9 @@ function PlayMusicApp() {
               <TouchableOpacity style={styles.addHeaderBtn} onPress={scanDeviceMedia}>
                 <Ionicons name="refresh" size={19} color="#FFFFFF" />
               </TouchableOpacity>
-              <TouchableOpacity style={styles.addHeaderBtn} onPress={pickMedia}>
-                <Ionicons name="add" size={22} color="#FFFFFF" />
+              {/* Tombol + di Home diganti tombol Download YT/MP3 */}
+              <TouchableOpacity style={styles.addHeaderBtn} onPress={openConverterWeb}>
+                <Ionicons name="cloud-download-outline" size={20} color="#FFFFFF" />
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.addHeaderBtn}
@@ -820,7 +816,7 @@ function PlayMusicApp() {
             ))}
           </ScrollView>
 
-          {/* Quick Picks Grid */}
+          {/* Quick Picks Grid: Cukup Liked Songs, Acak Instan, dan Playlist */}
           <View style={styles.quickGrid}>
             <TouchableOpacity
               style={styles.quickCard}
@@ -846,80 +842,27 @@ function PlayMusicApp() {
               </Text>
             </TouchableOpacity>
 
-            {mediaFiles.slice(0, 4).map((item) => (
-              <TouchableOpacity
-                key={'q-' + item.uri}
-                style={styles.quickCard}
-                onPress={() => playTrackByUri(item.uri, mediaFiles)}
-              >
-                <View style={styles.quickThumb}>
-                  <Ionicons
-                    name={
-                      item.mimeType?.startsWith('video')
-                        ? 'videocam'
-                        : 'musical-note'
-                    }
-                    size={20}
-                    color="#FFFFFF"
-                  />
-                </View>
-                <Text style={styles.quickTitle} numberOfLines={1}>
-                  {getDisplayName(item)}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          {/* Section: Baru Diputar (Recently Played) */}
-          {recentlyPlayedItems.length > 0 && (
-            <View style={{ marginBottom: 22 }}>
-              <Text style={[styles.sectionTitle, { marginBottom: 12 }]}>
-                Baru Diputar
+            <TouchableOpacity
+              style={[styles.quickCard, { width: '100%' }]}
+              onPress={() => {
+                if (playlists.length > 0) {
+                  setLibraryFilter(playlists[0].id);
+                  setActiveTab('Library');
+                } else {
+                  setIsCreatePlaylistOpen(true);
+                }
+              }}
+            >
+              <View style={[styles.quickThumb, { backgroundColor: '#1F2937' }]}>
+                <Ionicons name="list" size={22} color="#FFFFFF" />
+              </View>
+              <Text style={styles.quickTitle} numberOfLines={1}>
+                {playlists.length > 0
+                  ? `Playlist (${playlists.length})`
+                  : 'Buat Playlist'}
               </Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ gap: 12 }}
-              >
-                {recentlyPlayedItems.map((item) => {
-                  const isActive = currentTrack?.uri === item.uri;
-                  return (
-                    <TouchableOpacity
-                      key={'rec-' + item.uri}
-                      style={styles.recentCard}
-                      onPress={() => playTrackByUri(item.uri, recentlyPlayedItems)}
-                    >
-                      <View
-                        style={[
-                          styles.recentArt,
-                          isActive && { borderColor: accentColor, borderWidth: 2 },
-                        ]}
-                      >
-                        <Ionicons
-                          name={
-                            item.mimeType?.startsWith('video')
-                              ? 'videocam'
-                              : 'musical-notes'
-                          }
-                          size={34}
-                          color={isActive ? accentColor : '#B3B3B3'}
-                        />
-                      </View>
-                      <Text
-                        style={[
-                          styles.recentTitle,
-                          isActive && { color: accentColor },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {getDisplayName(item)}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            </View>
-          )}
+            </TouchableOpacity>
+          </View>
 
           {/* Section: Daftar Lagu + Play All */}
           <View style={styles.sectionHeaderRow}>
@@ -940,7 +883,7 @@ function PlayMusicApp() {
               <Ionicons name="disc-outline" size={46} color={accentColor} />
               <Text style={styles.emptyTitle}>Koleksi masih kosong</Text>
               <Text style={styles.emptySub}>
-                Tekan tombol refresh untuk scan musik otomatis atau pilih file manual (termasuk video) dari HP.
+                Tekan tombol refresh untuk scan musik otomatis atau pilih file manual (termasuk video) lewat tab Your Library.
               </Text>
               <TouchableOpacity
                 style={[styles.spotifyBtn, { backgroundColor: accentColor }]}
@@ -983,7 +926,7 @@ function PlayMusicApp() {
             ListEmptyComponent={
               <Text style={styles.emptySearchText}>
                 {mediaFiles.length === 0
-                  ? 'Belum ada file ditambahkan. Tekan tombol + di Home atau Library.'
+                  ? 'Belum ada file ditambahkan. Tekan tombol + di tab Your Library.'
                   : 'Lagu tidak ditemukan.'}
               </Text>
             }
@@ -1006,6 +949,7 @@ function PlayMusicApp() {
               <TouchableOpacity style={styles.addHeaderBtn} onPress={scanDeviceMedia}>
                 <Ionicons name="refresh" size={19} color="#FFFFFF" />
               </TouchableOpacity>
+              {/* Tombol + di Library tetap ada dengan fungsi pickMedia */}
               <TouchableOpacity style={styles.addHeaderBtn} onPress={pickMedia}>
                 <Ionicons name="add" size={24} color="#FFFFFF" />
               </TouchableOpacity>
@@ -1442,7 +1386,7 @@ function PlayMusicApp() {
         </View>
       </Modal>
 
-      {/* ===== MODAL SETTINGS (TEMA, SLEEP TIMER & CEK UPDATE) ===== */}
+      {/* ===== MODAL SETTINGS (TEMA, SLEEP TIMER, CONVERTER & CEK UPDATE) ===== */}
       <Modal
         visible={isSettingsOpen}
         transparent
@@ -1533,6 +1477,27 @@ function PlayMusicApp() {
                 </Text>
               </TouchableOpacity>
             )}
+
+            <View style={styles.modalDivider} />
+
+            <Text style={styles.modalSectionLabel}>Unduh & Convert MP3</Text>
+            <TouchableOpacity
+              style={[
+                styles.spotifyBtnFull,
+                {
+                  backgroundColor: '#333333',
+                  flexDirection: 'row',
+                  justifyContent: 'center',
+                  gap: 8,
+                },
+              ]}
+              onPress={openConverterWeb}
+            >
+              <Ionicons name="globe-outline" size={18} color="#FFFFFF" />
+              <Text style={[styles.spotifyBtnText, { color: '#FFFFFF' }]}>
+                Buka cnvmp3.top
+              </Text>
+            </TouchableOpacity>
 
             <View style={styles.modalDivider} />
 
@@ -1806,18 +1771,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     paddingHorizontal: 10,
   },
-
-  recentCard: { width: 112 },
-  recentArt: {
-    width: 112,
-    height: 112,
-    borderRadius: 8,
-    backgroundColor: '#222222',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 6,
-  },
-  recentTitle: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
 
   sectionHeaderRow: {
     flexDirection: 'row',
