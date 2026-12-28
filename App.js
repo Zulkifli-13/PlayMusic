@@ -20,9 +20,17 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from 'expo-audio';
 import { Ionicons } from '@expo/vector-icons';
 
-const STORAGE_KEY = '@playmusic_state_v1';
+const STORAGE_KEY = '@playmusic_state_v2';
 const MIN_DURATION_SECONDS = 10;
 const PROGRESS_SEGMENTS = 40;
+const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
+const ACCENT_OPTIONS = [
+  { key: 'green', name: 'Hijau', color: '#1DB954' },
+  { key: 'blue', name: 'Biru', color: '#3B82F6' },
+  { key: 'purple', name: 'Ungu', color: '#A855F7' },
+  { key: 'orange', name: 'Oranye', color: '#F97316' },
+  { key: 'red', name: 'Merah', color: '#EF4444' },
+];
 
 function formatTime(seconds) {
   if (!seconds || isNaN(seconds)) return '0:00';
@@ -52,21 +60,29 @@ function PlayMusicApp() {
   const [sortBy, setSortBy] = useState('default'); // 'default' | 'az' | 'za' | 'duration'
   const [isPlayerOpen, setIsPlayerOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isQueueOpen, setIsQueueOpen] = useState(false);
   const [isShuffle, setIsShuffle] = useState(false);
   const [isRepeat, setIsRepeat] = useState(false);
   const [favorites, setFavorites] = useState({});
   const [playlists, setPlaylists] = useState([]); // [{ id, name, uris: [] }]
+  const [aliases, setAliases] = useState({}); // { [uri]: 'Judul Baru' }
+  const [recentlyPlayed, setRecentlyPlayed] = useState([]); // [uri, ...]
+  const [playQueue, setPlayQueue] = useState([]); // [uri, ...]
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
+  const [accentColor, setAccentColor] = useState('#1DB954');
   const [searchQuery, setSearchQuery] = useState('');
   const [scanStatus, setScanStatus] = useState('');
   const [isLoaded, setIsLoaded] = useState(false);
 
-  // Modal Playlist & Opsi Lagu
+  // Modal Playlist, Rename & Opsi Lagu
   const [isCreatePlaylistOpen, setIsCreatePlaylistOpen] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [trackMenuTarget, setTrackMenuTarget] = useState(null);
+  const [renameTarget, setRenameTarget] = useState(null);
+  const [renameInput, setRenameInput] = useState('');
 
   // Sleep Timer
-  const [sleepEndTime, setSleepEndTime] = useState(null); // timestamp ms atau null
+  const [sleepEndTime, setSleepEndTime] = useState(null);
   const [sleepAfterTrack, setSleepAfterTrack] = useState(false);
   const [sleepRemainingSec, setSleepRemainingSec] = useState(0);
 
@@ -74,8 +90,12 @@ function PlayMusicApp() {
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateMsg, setUpdateMsg] = useState('');
 
-  // Flag agar saat app pertama dibuka & memulihkan lagu terakhir, tidak langsung auto-play
   const shouldAutoPlayRef = useRef(false);
+
+  const getDisplayName = (item) => {
+    if (!item) return '';
+    return aliases[item.uri] || cleanFileName(item.name);
+  };
 
   const currentTrack = useMemo(
     () => mediaFiles.find((m) => m.uri === currentTrackUri) || null,
@@ -85,7 +105,7 @@ function PlayMusicApp() {
   const player = useAudioPlayer(currentTrack ? { uri: currentTrack.uri } : null);
   const status = useAudioPlayerStatus(player);
 
-  // 1. Load data tersimpan dari AsyncStorage saat aplikasi dibuka
+  // 1. Load data tersimpan dari AsyncStorage
   useEffect(() => {
     setAudioModeAsync({
       playsInSilentMode: true,
@@ -98,6 +118,10 @@ function PlayMusicApp() {
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed.favorites) setFavorites(parsed.favorites);
+          if (parsed.aliases) setAliases(parsed.aliases);
+          if (Array.isArray(parsed.recentlyPlayed)) setRecentlyPlayed(parsed.recentlyPlayed);
+          if (parsed.accentColor) setAccentColor(parsed.accentColor);
+          if (typeof parsed.playbackSpeed === 'number') setPlaybackSpeed(parsed.playbackSpeed);
           if (Array.isArray(parsed.manualFiles)) {
             setManualFiles(parsed.manualFiles);
             setMediaFiles(parsed.manualFiles);
@@ -122,13 +146,17 @@ function PlayMusicApp() {
     loadSavedState();
   }, []);
 
-  // 2. Simpan otomatis ke AsyncStorage setiap ada perubahan
+  // 2. Simpan otomatis ke AsyncStorage
   useEffect(() => {
     if (!isLoaded) return;
     const saveState = async () => {
       try {
         const payload = {
           favorites,
+          aliases,
+          recentlyPlayed,
+          accentColor,
+          playbackSpeed,
           manualFiles,
           playlists,
           isShuffle,
@@ -142,9 +170,22 @@ function PlayMusicApp() {
       }
     };
     saveState();
-  }, [isLoaded, favorites, manualFiles, playlists, isShuffle, isRepeat, sortBy, currentTrackUri]);
+  }, [
+    isLoaded,
+    favorites,
+    aliases,
+    recentlyPlayed,
+    accentColor,
+    playbackSpeed,
+    manualFiles,
+    playlists,
+    isShuffle,
+    isRepeat,
+    sortBy,
+    currentTrackUri,
+  ]);
 
-  // 3. Putar lagu & aktifkan kontrol Lock Screen / Notification Bar
+  // 3. Putar lagu, terapkan kecepatan putar & aktifkan kontrol Lock Screen
   useEffect(() => {
     if (currentTrack && player) {
       try {
@@ -152,7 +193,7 @@ function PlayMusicApp() {
           player.setActiveForLockScreen(
             true,
             {
-              title: cleanFileName(currentTrack.name),
+              title: getDisplayName(currentTrack),
               artist: currentTrack.mimeType?.startsWith('video')
                 ? 'Video • Audio Mode'
                 : 'PlayMusic Lokal',
@@ -163,8 +204,11 @@ function PlayMusicApp() {
             }
           );
         }
+        if (typeof player.setPlaybackRate === 'function') {
+          player.setPlaybackRate(playbackSpeed);
+        }
       } catch (e) {
-        // Normal di Expo Go
+        // Normal jika metode tertentu belum didukung
       }
       if (shouldAutoPlayRef.current) {
         player.play();
@@ -172,7 +216,18 @@ function PlayMusicApp() {
     }
   }, [currentTrackUri]);
 
-  // 4. Lagu selesai -> cek Sleep Timer "Setelah lagu ini" / Repeat / Next
+  // Terapkan perubahan kecepatan putar secara langsung
+  useEffect(() => {
+    if (player && typeof player.setPlaybackRate === 'function') {
+      try {
+        player.setPlaybackRate(playbackSpeed);
+      } catch (e) {
+        // Abaikan
+      }
+    }
+  }, [playbackSpeed, player]);
+
+  // 4. Lagu selesai -> Sleep Timer "Setelah lagu ini" / Repeat / Play Queue / Next
   useEffect(() => {
     if (status?.didJustFinish && mediaFiles.length > 0) {
       if (sleepAfterTrack) {
@@ -308,13 +363,24 @@ function PlayMusicApp() {
     }
   };
 
+  const recordRecentlyPlayed = (uri) => {
+    setRecentlyPlayed((prev) => [uri, ...prev.filter((u) => u !== uri)].slice(0, 10));
+  };
+
   const playTrackByUri = (uri) => {
     shouldAutoPlayRef.current = true;
+    recordRecentlyPlayed(uri);
     if (uri === currentTrackUri && player) {
       player.play();
     } else {
       setCurrentTrackUri(uri);
     }
+  };
+
+  const playRandomInstant = () => {
+    if (mediaFiles.length === 0) return;
+    const randomTrack = mediaFiles[Math.floor(Math.random() * mediaFiles.length)];
+    playTrackByUri(randomTrack.uri);
   };
 
   const playAllTracks = (list = mediaFiles) => {
@@ -323,6 +389,23 @@ function PlayMusicApp() {
       ? list[Math.floor(Math.random() * list.length)]
       : list[0];
     playTrackByUri(target.uri);
+  };
+
+  // Play Queue Actions
+  const addPlayNext = (uri) => {
+    setPlayQueue((prev) => [uri, ...prev.filter((u) => u !== uri)]);
+    setTrackMenuTarget(null);
+    Alert.alert('Antrean', 'Ditambahkan sebagai lagu berikutnya.');
+  };
+
+  const addToQueue = (uri) => {
+    setPlayQueue((prev) => (prev.includes(uri) ? prev : [...prev, uri]));
+    setTrackMenuTarget(null);
+    Alert.alert('Antrean', 'Ditambahkan ke akhir antrean putar.');
+  };
+
+  const removeFromQueue = (uri) => {
+    setPlayQueue((prev) => prev.filter((u) => u !== uri));
   };
 
   const removeTrack = (uri) => {
@@ -334,6 +417,8 @@ function PlayMusicApp() {
         onPress: () => {
           setManualFiles((prev) => prev.filter((m) => m.uri !== uri));
           setMediaFiles((prev) => prev.filter((m) => m.uri !== uri));
+          setRecentlyPlayed((prev) => prev.filter((u) => u !== uri));
+          setPlayQueue((prev) => prev.filter((u) => u !== uri));
           setPlaylists((prev) =>
             prev.map((pl) => ({ ...pl, uris: pl.uris.filter((u) => u !== uri) }))
           );
@@ -347,6 +432,28 @@ function PlayMusicApp() {
     ]);
   };
 
+  const openRenameModal = (item) => {
+    setTrackMenuTarget(null);
+    setRenameTarget(item);
+    setRenameInput(getDisplayName(item));
+  };
+
+  const saveRename = () => {
+    if (!renameTarget) return;
+    const trimmed = renameInput.trim();
+    setAliases((prev) => {
+      const next = { ...prev };
+      if (!trimmed) {
+        delete next[renameTarget.uri];
+      } else {
+        next[renameTarget.uri] = trimmed;
+      }
+      return next;
+    });
+    setRenameTarget(null);
+    setRenameInput('');
+  };
+
   const togglePlayPause = () => {
     if (!currentTrack || !player) return;
     if (status?.playing) {
@@ -357,20 +464,47 @@ function PlayMusicApp() {
     }
   };
 
+  const skipSeconds = (delta) => {
+    if (!player || !status) return;
+    const curr = status.currentTime || 0;
+    const dur = status.duration || 0;
+    const target = Math.max(0, Math.min(dur > 0 ? dur : curr + Math.abs(delta), curr + delta));
+    player.seekTo(target);
+  };
+
+  const cycleSpeed = () => {
+    const idx = SPEED_OPTIONS.indexOf(playbackSpeed);
+    const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
+    setPlaybackSpeed(next);
+  };
+
   const playNext = () => {
     if (mediaFiles.length === 0) return;
     shouldAutoPlayRef.current = true;
+
+    // Prioritaskan antrean putar (Play Queue) jika ada
+    if (playQueue.length > 0) {
+      const [nextUri, ...rest] = playQueue;
+      setPlayQueue(rest);
+      recordRecentlyPlayed(nextUri);
+      setCurrentTrackUri(nextUri);
+      return;
+    }
+
     const currentIdx = mediaFiles.findIndex((m) => m.uri === currentTrackUri);
+    let nextUri;
     if (isShuffle && mediaFiles.length > 1) {
       let nextIdx = currentIdx;
       while (nextIdx === currentIdx) {
         nextIdx = Math.floor(Math.random() * mediaFiles.length);
       }
-      setCurrentTrackUri(mediaFiles[nextIdx].uri);
+      nextUri = mediaFiles[nextIdx].uri;
     } else {
       const nextIdx = (currentIdx + 1) % mediaFiles.length;
-      setCurrentTrackUri(mediaFiles[nextIdx].uri);
+      nextUri = mediaFiles[nextIdx].uri;
     }
+    recordRecentlyPlayed(nextUri);
+    setCurrentTrackUri(nextUri);
   };
 
   const playPrevious = () => {
@@ -381,7 +515,9 @@ function PlayMusicApp() {
       shouldAutoPlayRef.current = true;
       const currentIdx = mediaFiles.findIndex((m) => m.uri === currentTrackUri);
       const prevIdx = (currentIdx - 1 + mediaFiles.length) % mediaFiles.length;
-      setCurrentTrackUri(mediaFiles[prevIdx].uri);
+      const prevUri = mediaFiles[prevIdx].uri;
+      recordRecentlyPlayed(prevUri);
+      setCurrentTrackUri(prevUri);
     }
   };
 
@@ -452,14 +588,30 @@ function PlayMusicApp() {
   const applySort = (list) => {
     const copy = [...list];
     if (sortBy === 'az') {
-      copy.sort((a, b) => cleanFileName(a.name).localeCompare(cleanFileName(b.name)));
+      copy.sort((a, b) => getDisplayName(a).localeCompare(getDisplayName(b)));
     } else if (sortBy === 'za') {
-      copy.sort((a, b) => cleanFileName(b.name).localeCompare(cleanFileName(a.name)));
+      copy.sort((a, b) => getDisplayName(b).localeCompare(getDisplayName(a)));
     } else if (sortBy === 'duration') {
       copy.sort((a, b) => (b.duration || 0) - (a.duration || 0));
     }
     return copy;
   };
+
+  const recentlyPlayedItems = useMemo(
+    () =>
+      recentlyPlayed
+        .map((uri) => mediaFiles.find((m) => m.uri === uri))
+        .filter(Boolean),
+    [recentlyPlayed, mediaFiles]
+  );
+
+  const queueItems = useMemo(
+    () =>
+      playQueue
+        .map((uri) => mediaFiles.find((m) => m.uri === uri))
+        .filter(Boolean),
+    [playQueue, mediaFiles]
+  );
 
   const likedCount = useMemo(
     () => mediaFiles.filter((m) => favorites[m.uri]).length,
@@ -468,10 +620,13 @@ function PlayMusicApp() {
 
   const filteredSearch = useMemo(() => {
     if (!searchQuery.trim()) return mediaFiles;
-    return mediaFiles.filter((f) =>
-      f.name.toLowerCase().includes(searchQuery.toLowerCase())
+    const q = searchQuery.toLowerCase();
+    return mediaFiles.filter(
+      (f) =>
+        f.name.toLowerCase().includes(q) ||
+        getDisplayName(f).toLowerCase().includes(q)
     );
-  }, [mediaFiles, searchQuery]);
+  }, [mediaFiles, searchQuery, aliases]);
 
   const filteredLibrary = useMemo(() => {
     let base = mediaFiles;
@@ -484,7 +639,7 @@ function PlayMusicApp() {
       base = pl ? mediaFiles.filter((m) => pl.uris.includes(m.uri)) : [];
     }
     return applySort(base);
-  }, [mediaFiles, libraryFilter, favorites, playlists, sortBy]);
+  }, [mediaFiles, libraryFilter, favorites, playlists, sortBy, aliases]);
 
   const progressRatio =
     status?.duration && status.duration > 0
@@ -509,16 +664,16 @@ function PlayMusicApp() {
           <Ionicons
             name={isVideo ? 'videocam' : 'musical-notes'}
             size={20}
-            color={isActive ? '#1DB954' : '#B3B3B3'}
+            color={isActive ? accentColor : '#B3B3B3'}
           />
         </View>
 
         <View style={styles.songInfo}>
           <Text
-            style={[styles.songTitle, isActive && styles.songTitleActive]}
+            style={[styles.songTitle, isActive && { color: accentColor }]}
             numberOfLines={1}
           >
-            {cleanFileName(item.name)}
+            {getDisplayName(item)}
           </Text>
           <Text style={styles.songMeta} numberOfLines={1}>
             {isVideo ? 'Video • Audio Mode' : 'Audio Lokal'}
@@ -533,7 +688,7 @@ function PlayMusicApp() {
           <Ionicons
             name={isLiked ? 'heart' : 'heart-outline'}
             size={20}
-            color={isLiked ? '#1DB954' : '#B3B3B3'}
+            color={isLiked ? accentColor : '#B3B3B3'}
           />
         </TouchableOpacity>
 
@@ -581,7 +736,7 @@ function PlayMusicApp() {
 
           {scanStatus !== '' && (
             <TouchableOpacity style={styles.statusBanner} onPress={scanDeviceMedia}>
-              <Ionicons name="information-circle-outline" size={18} color="#1DB954" />
+              <Ionicons name="information-circle-outline" size={18} color={accentColor} />
               <Text style={styles.statusBannerText}>{scanStatus}</Text>
             </TouchableOpacity>
           )}
@@ -594,7 +749,7 @@ function PlayMusicApp() {
             contentContainerStyle={{ gap: 8 }}
           >
             <TouchableOpacity
-              style={[styles.pill, styles.pillActive]}
+              style={[styles.pill, { backgroundColor: accentColor }]}
               onPress={() => {
                 setLibraryFilter('All');
                 setActiveTab('Library');
@@ -651,12 +806,12 @@ function PlayMusicApp() {
               </Text>
             </TouchableOpacity>
 
-            <TouchableOpacity style={styles.quickCard} onPress={pickMedia}>
-              <View style={[styles.quickThumb, { backgroundColor: '#1DB954' }]}>
-                <Ionicons name="folder-open" size={22} color="#000000" />
+            <TouchableOpacity style={styles.quickCard} onPress={playRandomInstant}>
+              <View style={[styles.quickThumb, { backgroundColor: accentColor }]}>
+                <Ionicons name="shuffle" size={22} color="#000000" />
               </View>
               <Text style={styles.quickTitle} numberOfLines={1}>
-                Tambah File
+                Acak Instan
               </Text>
             </TouchableOpacity>
 
@@ -678,18 +833,69 @@ function PlayMusicApp() {
                   />
                 </View>
                 <Text style={styles.quickTitle} numberOfLines={1}>
-                  {cleanFileName(item.name)}
+                  {getDisplayName(item)}
                 </Text>
               </TouchableOpacity>
             ))}
           </View>
+
+          {/* Section: Baru Diputar (Recently Played) */}
+          {recentlyPlayedItems.length > 0 && (
+            <View style={{ marginBottom: 22 }}>
+              <Text style={[styles.sectionTitle, { marginBottom: 12 }]}>
+                Baru Diputar
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 12 }}
+              >
+                {recentlyPlayedItems.map((item) => {
+                  const isActive = currentTrack?.uri === item.uri;
+                  return (
+                    <TouchableOpacity
+                      key={'rec-' + item.uri}
+                      style={styles.recentCard}
+                      onPress={() => playTrackByUri(item.uri)}
+                    >
+                      <View
+                        style={[
+                          styles.recentArt,
+                          isActive && { borderColor: accentColor, borderWidth: 2 },
+                        ]}
+                      >
+                        <Ionicons
+                          name={
+                            item.mimeType?.startsWith('video')
+                              ? 'videocam'
+                              : 'musical-notes'
+                          }
+                          size={34}
+                          color={isActive ? accentColor : '#B3B3B3'}
+                        />
+                      </View>
+                      <Text
+                        style={[
+                          styles.recentTitle,
+                          isActive && { color: accentColor },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {getDisplayName(item)}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          )}
 
           {/* Section: Daftar Lagu + Play All */}
           <View style={styles.sectionHeaderRow}>
             <Text style={styles.sectionTitle}>Daftar Lagu ({mediaFiles.length})</Text>
             {mediaFiles.length > 0 && (
               <TouchableOpacity
-                style={styles.playAllSmallBtn}
+                style={[styles.playAllSmallBtn, { backgroundColor: accentColor }]}
                 onPress={() => playAllTracks(mediaFiles)}
               >
                 <Ionicons name="play" size={14} color="#000000" />
@@ -700,12 +906,15 @@ function PlayMusicApp() {
 
           {mediaFiles.length === 0 ? (
             <View style={styles.emptyCard}>
-              <Ionicons name="disc-outline" size={46} color="#1DB954" />
+              <Ionicons name="disc-outline" size={46} color={accentColor} />
               <Text style={styles.emptyTitle}>Koleksi masih kosong</Text>
               <Text style={styles.emptySub}>
                 Tekan tombol refresh untuk scan musik otomatis atau pilih file manual (termasuk video) dari HP.
               </Text>
-              <TouchableOpacity style={styles.spotifyBtn} onPress={pickMedia}>
+              <TouchableOpacity
+                style={[styles.spotifyBtn, { backgroundColor: accentColor }]}
+                onPress={pickMedia}
+              >
                 <Text style={styles.spotifyBtnText}>Pilih Lagu / Video</Text>
               </TouchableOpacity>
             </View>
@@ -791,7 +1000,7 @@ function PlayMusicApp() {
               return (
                 <TouchableOpacity
                   key={f.key}
-                  style={[styles.pill, active && styles.pillActive]}
+                  style={[styles.pill, active && { backgroundColor: accentColor }]}
                   onPress={() => setLibraryFilter(f.key)}
                   onLongPress={() => f.key.startsWith('pl-') && deletePlaylist(f.key)}
                 >
@@ -817,12 +1026,12 @@ function PlayMusicApp() {
                 <Ionicons
                   name="shuffle"
                   size={24}
-                  color={isShuffle ? '#1DB954' : '#B3B3B3'}
+                  color={isShuffle ? accentColor : '#B3B3B3'}
                 />
               </TouchableOpacity>
               {filteredLibrary.length > 0 && (
                 <TouchableOpacity
-                  style={styles.circlePlayGreen}
+                  style={[styles.circlePlayGreen, { backgroundColor: accentColor }]}
                   onPress={() => playAllTracks(filteredLibrary)}
                 >
                   <Ionicons name="play" size={22} color="#000000" style={{ marginLeft: 2 }} />
@@ -853,7 +1062,7 @@ function PlayMusicApp() {
           onPress={() => setIsPlayerOpen(true)}
         >
           <View style={styles.miniPlayerTop}>
-            <View style={styles.miniArt}>
+            <View style={[styles.miniArt, { backgroundColor: accentColor }]}>
               <Ionicons
                 name={
                   currentTrack.mimeType?.startsWith('video')
@@ -861,12 +1070,12 @@ function PlayMusicApp() {
                     : 'musical-notes'
                 }
                 size={20}
-                color="#FFFFFF"
+                color="#000000"
               />
             </View>
             <View style={styles.miniMeta}>
               <Text style={styles.miniTitle} numberOfLines={1}>
-                {cleanFileName(currentTrack.name)}
+                {getDisplayName(currentTrack)}
               </Text>
               <Text style={styles.miniSub} numberOfLines={1}>
                 {currentTrack.mimeType?.startsWith('video')
@@ -886,7 +1095,7 @@ function PlayMusicApp() {
               <Ionicons
                 name={favorites[currentTrack.uri] ? 'heart' : 'heart-outline'}
                 size={22}
-                color={favorites[currentTrack.uri] ? '#1DB954' : '#FFFFFF'}
+                color={favorites[currentTrack.uri] ? accentColor : '#FFFFFF'}
               />
             </TouchableOpacity>
             <TouchableOpacity onPress={togglePlayPause} style={styles.miniIconBtn}>
@@ -902,7 +1111,10 @@ function PlayMusicApp() {
             <View
               style={[
                 styles.miniProgressFill,
-                { width: `${Math.round(progressRatio * 100)}%` },
+                {
+                  width: `${Math.round(progressRatio * 100)}%`,
+                  backgroundColor: accentColor,
+                },
               ]}
             />
           </View>
@@ -972,7 +1184,7 @@ function PlayMusicApp() {
                     : 'disc-outline'
                 }
                 size={120}
-                color="#1DB954"
+                color={accentColor}
               />
             </View>
           </View>
@@ -980,7 +1192,7 @@ function PlayMusicApp() {
           <View style={styles.fullTitleRow}>
             <View style={{ flex: 1, marginRight: 14 }}>
               <Text style={styles.fullTitle} numberOfLines={1}>
-                {cleanFileName(currentTrack?.name)}
+                {getDisplayName(currentTrack)}
               </Text>
               <Text style={styles.fullArtist}>
                 {currentTrack?.mimeType?.startsWith('video')
@@ -1000,7 +1212,7 @@ function PlayMusicApp() {
                 size={26}
                 color={
                   currentTrack && favorites[currentTrack.uri]
-                    ? '#1DB954'
+                    ? accentColor
                     : '#FFFFFF'
                 }
               />
@@ -1020,7 +1232,7 @@ function PlayMusicApp() {
                     <View
                       style={[
                         styles.seekSegment,
-                        { backgroundColor: filled ? '#1DB954' : '#535353' },
+                        { backgroundColor: filled ? accentColor : '#535353' },
                       ]}
                     />
                   </TouchableOpacity>
@@ -1033,12 +1245,48 @@ function PlayMusicApp() {
             </View>
           </View>
 
+          {/* Bar Kontrol Lompat -10d / +10d & Kecepatan */}
+          <View style={styles.quickActionRow}>
+            <TouchableOpacity
+              style={styles.quickActionChip}
+              onPress={() => skipSeconds(-10)}
+            >
+              <Ionicons name="play-back-outline" size={16} color="#FFFFFF" />
+              <Text style={styles.quickActionText}>-10d</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.quickActionChip,
+                playbackSpeed !== 1 && { borderColor: accentColor, borderWidth: 1 },
+              ]}
+              onPress={cycleSpeed}
+            >
+              <Text
+                style={[
+                  styles.quickActionText,
+                  playbackSpeed !== 1 && { color: accentColor },
+                ]}
+              >
+                {playbackSpeed}x
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.quickActionChip}
+              onPress={() => skipSeconds(10)}
+            >
+              <Text style={styles.quickActionText}>+10d</Text>
+              <Ionicons name="play-forward-outline" size={16} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+
           <View style={styles.fullControls}>
             <TouchableOpacity onPress={() => setIsShuffle(!isShuffle)}>
               <Ionicons
                 name="shuffle"
                 size={24}
-                color={isShuffle ? '#1DB954' : '#B3B3B3'}
+                color={isShuffle ? accentColor : '#B3B3B3'}
               />
             </TouchableOpacity>
 
@@ -1063,38 +1311,107 @@ function PlayMusicApp() {
               <Ionicons
                 name="repeat"
                 size={24}
-                color={isRepeat ? '#1DB954' : '#B3B3B3'}
+                color={isRepeat ? accentColor : '#B3B3B3'}
               />
             </TouchableOpacity>
           </View>
 
-          {/* Indikator Sleep Timer di Full Player */}
-          <TouchableOpacity
-            style={styles.sleepPlayerBtn}
-            onPress={() => setIsSettingsOpen(true)}
-          >
-            <Ionicons
-              name="moon-outline"
-              size={16}
-              color={sleepRemainingSec > 0 || sleepAfterTrack ? '#1DB954' : '#B3B3B3'}
-            />
-            <Text
-              style={[
-                styles.sleepPlayerText,
-                (sleepRemainingSec > 0 || sleepAfterTrack) && { color: '#1DB954' },
-              ]}
+          {/* Bar Bawah Full Player: Sleep Timer & Antrean */}
+          <View style={styles.playerFooterRow}>
+            <TouchableOpacity
+              style={styles.sleepPlayerBtn}
+              onPress={() => setIsSettingsOpen(true)}
             >
-              {sleepRemainingSec > 0
-                ? `Sleep Timer: ${formatTime(sleepRemainingSec)}`
-                : sleepAfterTrack
-                ? 'Sleep Timer: Berhenti setelah lagu ini'
-                : 'Sleep Timer'}
-            </Text>
-          </TouchableOpacity>
+              <Ionicons
+                name="moon-outline"
+                size={16}
+                color={sleepRemainingSec > 0 || sleepAfterTrack ? accentColor : '#B3B3B3'}
+              />
+              <Text
+                style={[
+                  styles.sleepPlayerText,
+                  (sleepRemainingSec > 0 || sleepAfterTrack) && { color: accentColor },
+                ]}
+              >
+                {sleepRemainingSec > 0
+                  ? `Timer ${formatTime(sleepRemainingSec)}`
+                  : sleepAfterTrack
+                  ? 'Stop akhir lagu'
+                  : 'Sleep Timer'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.sleepPlayerBtn}
+              onPress={() => setIsQueueOpen(true)}
+            >
+              <Ionicons
+                name="list"
+                size={18}
+                color={playQueue.length > 0 ? accentColor : '#B3B3B3'}
+              />
+              <Text
+                style={[
+                  styles.sleepPlayerText,
+                  playQueue.length > 0 && { color: accentColor },
+                ]}
+              >
+                Antrean ({playQueue.length})
+              </Text>
+            </TouchableOpacity>
+          </View>
         </SafeAreaView>
       </Modal>
 
-      {/* ===== MODAL SETTINGS (SLEEP TIMER & CEK UPDATE) ===== */}
+      {/* ===== MODAL ANTREAN PUTAR (PLAY QUEUE) ===== */}
+      <Modal
+        visible={isQueueOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setIsQueueOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { maxHeight: '70%' }]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Antrean Putar ({queueItems.length})</Text>
+              <TouchableOpacity onPress={() => setIsQueueOpen(false)}>
+                <Ionicons name="close" size={24} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            {queueItems.length === 0 ? (
+              <Text style={styles.emptyPlaylistNote}>
+                Antrean masih kosong. Tekan tombol titik tiga (⋮) pada lagu lalu pilih "Putar Berikutnya" atau "Tambah ke Antrean".
+              </Text>
+            ) : (
+              <ScrollView>
+                {queueItems.map((item, idx) => (
+                  <View key={'qitem-' + item.uri + idx} style={styles.playlistOptionRow}>
+                    <Text style={{ color: '#B3B3B3', width: 22 }}>{idx + 1}.</Text>
+                    <Text style={[styles.playlistOptionText, { flex: 1 }]} numberOfLines={1}>
+                      {getDisplayName(item)}
+                    </Text>
+                    <TouchableOpacity onPress={() => removeFromQueue(item.uri)}>
+                      <Ionicons name="close-circle-outline" size={20} color="#FF5C5C" />
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </ScrollView>
+            )}
+
+            {queueItems.length > 0 && (
+              <TouchableOpacity
+                style={styles.cancelTimerBtn}
+                onPress={() => setPlayQueue([])}
+              >
+                <Text style={styles.cancelTimerText}>Kosongkan Antrean</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* ===== MODAL SETTINGS (TEMA, SLEEP TIMER & CEK UPDATE) ===== */}
       <Modal
         visible={isSettingsOpen}
         transparent
@@ -1109,6 +1426,28 @@ function PlayMusicApp() {
                 <Ionicons name="close" size={24} color="#FFFFFF" />
               </TouchableOpacity>
             </View>
+
+            <Text style={styles.modalSectionLabel}>Warna Aksen / Tema</Text>
+            <View style={styles.colorRow}>
+              {ACCENT_OPTIONS.map((opt) => {
+                const selected = accentColor === opt.color;
+                return (
+                  <TouchableOpacity
+                    key={opt.key}
+                    style={[
+                      styles.colorDot,
+                      { backgroundColor: opt.color },
+                      selected && styles.colorDotSelected,
+                    ]}
+                    onPress={() => setAccentColor(opt.color)}
+                  >
+                    {selected && <Ionicons name="checkmark" size={16} color="#000000" />}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={styles.modalDivider} />
 
             <Text style={styles.modalSectionLabel}>Sleep Timer (Mati Otomatis)</Text>
             <View style={styles.timerGrid}>
@@ -1129,7 +1468,10 @@ function PlayMusicApp() {
                 </TouchableOpacity>
               ))}
               <TouchableOpacity
-                style={[styles.timerChip, sleepAfterTrack && styles.timerChipActive]}
+                style={[
+                  styles.timerChip,
+                  sleepAfterTrack && { backgroundColor: accentColor },
+                ]}
                 onPress={() => {
                   setSleepEndTime(null);
                   setSleepAfterTrack(!sleepAfterTrack);
@@ -1165,7 +1507,7 @@ function PlayMusicApp() {
 
             <Text style={styles.modalSectionLabel}>Pembaruan Aplikasi (EAS Update)</Text>
             <TouchableOpacity
-              style={styles.spotifyBtnFull}
+              style={[styles.spotifyBtnFull, { backgroundColor: accentColor }]}
               onPress={checkForUpdates}
               disabled={isCheckingUpdate}
             >
@@ -1207,7 +1549,10 @@ function PlayMusicApp() {
               >
                 <Text style={styles.modalBtnCancelText}>Batal</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.spotifyBtn} onPress={createPlaylist}>
+              <TouchableOpacity
+                style={[styles.spotifyBtn, { backgroundColor: accentColor }]}
+                onPress={createPlaylist}
+              >
                 <Text style={styles.spotifyBtnText}>Simpan</Text>
               </TouchableOpacity>
             </View>
@@ -1215,7 +1560,46 @@ function PlayMusicApp() {
         </View>
       </Modal>
 
-      {/* ===== MODAL MENU LAGU (MASUKKAN KE PLAYLIST / HAPUS) ===== */}
+      {/* ===== MODAL RENAME JUDUL LAGU ===== */}
+      <Modal
+        visible={Boolean(renameTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRenameTarget(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Ubah Judul Tampilan</Text>
+            <Text style={[styles.emptyPlaylistNote, { marginTop: 4 }]}>
+              Hanya mengubah nama di dalam aplikasi (file asli di HP tetap aman).
+            </Text>
+            <TextInput
+              style={styles.playlistInput}
+              placeholder="Masukkan judul baru..."
+              placeholderTextColor="#7A7A7A"
+              value={renameInput}
+              onChangeText={setRenameInput}
+              autoFocus
+            />
+            <View style={styles.modalBtnRow}>
+              <TouchableOpacity
+                style={styles.modalBtnCancel}
+                onPress={() => setRenameTarget(null)}
+              >
+                <Text style={styles.modalBtnCancelText}>Batal</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.spotifyBtn, { backgroundColor: accentColor }]}
+                onPress={saveRename}
+              >
+                <Text style={styles.spotifyBtnText}>Simpan</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ===== MODAL MENU LAGU ===== */}
       <Modal
         visible={Boolean(trackMenuTarget)}
         transparent
@@ -1226,12 +1610,38 @@ function PlayMusicApp() {
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { flex: 1 }]} numberOfLines={1}>
-                {cleanFileName(trackMenuTarget?.name)}
+                {getDisplayName(trackMenuTarget)}
               </Text>
               <TouchableOpacity onPress={() => setTrackMenuTarget(null)}>
                 <Ionicons name="close" size={24} color="#FFFFFF" />
               </TouchableOpacity>
             </View>
+
+            <TouchableOpacity
+              style={styles.playlistOptionRow}
+              onPress={() => trackMenuTarget && addPlayNext(trackMenuTarget.uri)}
+            >
+              <Ionicons name="play-forward-circle-outline" size={22} color={accentColor} />
+              <Text style={styles.playlistOptionText}>Putar Berikutnya</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.playlistOptionRow}
+              onPress={() => trackMenuTarget && addToQueue(trackMenuTarget.uri)}
+            >
+              <Ionicons name="add-circle-outline" size={22} color="#FFFFFF" />
+              <Text style={styles.playlistOptionText}>Tambahkan ke Antrean</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.playlistOptionRow}
+              onPress={() => trackMenuTarget && openRenameModal(trackMenuTarget)}
+            >
+              <Ionicons name="create-outline" size={22} color="#FFFFFF" />
+              <Text style={styles.playlistOptionText}>Ubah Judul Tampilan</Text>
+            </TouchableOpacity>
+
+            <View style={styles.modalDivider} />
 
             <Text style={styles.modalSectionLabel}>Masukkan ke Playlist</Text>
             {playlists.length === 0 ? (
@@ -1254,7 +1664,7 @@ function PlayMusicApp() {
                     <Ionicons
                       name={inside ? 'checkbox' : 'square-outline'}
                       size={22}
-                      color={inside ? '#1DB954' : '#B3B3B3'}
+                      color={inside ? accentColor : '#B3B3B3'}
                     />
                     <Text style={styles.playlistOptionText}>{pl.name}</Text>
                   </TouchableOpacity>
@@ -1332,7 +1742,6 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     justifyContent: 'center',
   },
-  pillActive: { backgroundColor: '#1DB954' },
   pillText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
   pillTextActive: { color: '#000000', fontWeight: '700' },
 
@@ -1367,6 +1776,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
 
+  recentCard: { width: 112 },
+  recentArt: {
+    width: 112,
+    height: 112,
+    borderRadius: 8,
+    backgroundColor: '#222222',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  recentTitle: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
+
   sectionHeaderRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -1381,7 +1802,6 @@ const styles = StyleSheet.create({
   playAllSmallBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#1DB954',
     paddingVertical: 6,
     paddingHorizontal: 12,
     borderRadius: 16,
@@ -1406,13 +1826,11 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   spotifyBtn: {
-    backgroundColor: '#1DB954',
     paddingVertical: 11,
     paddingHorizontal: 22,
     borderRadius: 24,
   },
   spotifyBtnFull: {
-    backgroundColor: '#1DB954',
     paddingVertical: 12,
     borderRadius: 24,
     alignItems: 'center',
@@ -1463,7 +1881,6 @@ const styles = StyleSheet.create({
     width: 46,
     height: 46,
     borderRadius: 23,
-    backgroundColor: '#1DB954',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -1484,7 +1901,6 @@ const styles = StyleSheet.create({
   songThumbVideo: { backgroundColor: '#1F2D24' },
   songInfo: { flex: 1, marginLeft: 12, marginRight: 6 },
   songTitle: { color: '#FFFFFF', fontSize: 15, fontWeight: '600' },
-  songTitleActive: { color: '#1DB954' },
   songMeta: { color: '#B3B3B3', fontSize: 12, marginTop: 2 },
   rowIconBtn: { padding: 6 },
 
@@ -1507,7 +1923,6 @@ const styles = StyleSheet.create({
     width: 42,
     height: 42,
     borderRadius: 6,
-    backgroundColor: '#1DB954',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -1516,7 +1931,7 @@ const styles = StyleSheet.create({
   miniSub: { color: '#B3B3B3', fontSize: 11, marginTop: 1 },
   miniIconBtn: { padding: 8 },
   miniProgressTrack: { height: 2, backgroundColor: '#535353', width: '100%' },
-  miniProgressFill: { height: 2, backgroundColor: '#1DB954' },
+  miniProgressFill: { height: 2 },
 
   bottomTab: {
     position: 'absolute',
@@ -1540,7 +1955,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
     paddingHorizontal: 22,
     justifyContent: 'space-between',
-    paddingBottom: 26,
+    paddingBottom: 24,
   },
   fullHeader: {
     flexDirection: 'row',
@@ -1552,8 +1967,8 @@ const styles = StyleSheet.create({
   fullHeaderTitle: { color: '#FFFFFF', fontSize: 13, fontWeight: '700', marginTop: 2 },
   fullArtWrap: { alignItems: 'center', justifyContent: 'center', flex: 1 },
   fullArt: {
-    width: 280,
-    height: 280,
+    width: 260,
+    height: 260,
     borderRadius: 12,
     backgroundColor: '#1E1E1E',
     justifyContent: 'center',
@@ -1563,12 +1978,12 @@ const styles = StyleSheet.create({
   fullTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 20,
+    marginBottom: 16,
   },
   fullTitle: { color: '#FFFFFF', fontSize: 22, fontWeight: '800' },
   fullArtist: { color: '#B3B3B3', fontSize: 15, marginTop: 4 },
 
-  seekSection: { marginBottom: 20 },
+  seekSection: { marginBottom: 14 },
   seekBarRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1578,6 +1993,24 @@ const styles = StyleSheet.create({
   seekSegment: { height: 4, width: '100%' },
   timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
   timeText: { color: '#B3B3B3', fontSize: 12 },
+
+  quickActionRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 14,
+    marginBottom: 18,
+  },
+  quickActionChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#222222',
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+  },
+  quickActionText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
 
   fullControls: {
     flexDirection: 'row',
@@ -1592,12 +2025,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  playerFooterRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 18,
+  },
   sleepPlayerBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
     gap: 6,
-    marginTop: 18,
     paddingVertical: 6,
   },
   sleepPlayerText: { color: '#B3B3B3', fontSize: 12, fontWeight: '600' },
@@ -1628,7 +2064,18 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.5,
   },
-  modalDivider: { height: 1, backgroundColor: '#333333', marginVertical: 16 },
+  modalDivider: { height: 1, backgroundColor: '#333333', marginVertical: 14 },
+
+  colorRow: { flexDirection: 'row', gap: 12 },
+  colorDot: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  colorDotSelected: { borderWidth: 2, borderColor: '#FFFFFF' },
+
   timerGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   timerChip: {
     backgroundColor: '#333333',
@@ -1636,7 +2083,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderRadius: 18,
   },
-  timerChipActive: { backgroundColor: '#1DB954' },
   timerChipText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
   cancelTimerBtn: { marginTop: 10, alignItems: 'center', paddingVertical: 6 },
   cancelTimerText: { color: '#FF5C5C', fontSize: 13, fontWeight: '700' },
@@ -1664,7 +2110,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    paddingVertical: 10,
+    paddingVertical: 9,
   },
   playlistOptionText: { color: '#FFFFFF', fontSize: 15, fontWeight: '600' },
   deleteTrackRow: {
